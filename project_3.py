@@ -1,5 +1,6 @@
 """
-Purpose: To build and evaluate a model that can predict if female patients of Pima Indian heritage have tested positive for diabetes.
+Purpose: To build and evaluate a model that can predict if patients have tested positive for diabetes.
+Source: Pima Indians Diabetes Dataset from the National Institute of Diabetes and Digestive and Kidney Diseases (NIDDK)
 """
 
 import numpy as np
@@ -7,10 +8,11 @@ import pandas as pd
 import seaborn as sns
 import matplotlib.pyplot as plt
 
-from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import accuracy_score, balanced_accuracy_score, confusion_matrix, precision_score, recall_score, f1_score, roc_curve, roc_auc_score
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import confusion_matrix, precision_recall_curve, classification_report, balanced_accuracy_score, roc_curve, auc, log_loss
+
 
 def main():
 
@@ -31,38 +33,62 @@ def main():
 
     pima = pd.read_csv(url, names=pima_column_names) # convert data to Pandas DataFrame
 
+
+    #### INITIAL DATA ANALYSIS ####
     print("\nPima Diabetes Data Summary:")
     pima.info() # print info of original dataset
-    print("\n")
-    print(pima.head(10)) # print first 10 rows
+
+    # summary of data
+    print("\nSummary of Patient Records:")
+    print(pima[['Pregnancies', 'Glucose', 'BloodPressure', 'SkinThickness', 'Insulin', 'BMI', 'DiabetesPedigreeFunction', 'Age', 'Outcome']].describe().round(1))
+
+    # pairwise plots of highlighted features
+    pima_pairplot = sns.pairplot(
+        pima,
+        vars=pima[['Glucose', 'BMI', 'Age', 'Pregnancies']],
+        hue="Outcome",
+        kind='reg',
+        plot_kws={"scatter_kws": {"alpha": 0.2, "s": 15}},
+        diag_kind='kde',
+        height=1.3
+    )
+    plt.suptitle("Pairwise Plots")
+    pima_pairplot.figure.tight_layout()
+    plt.show()
 
 
-    #### PRE-MODELING ####
+    #### PARTITION DATA ####
 
-    # select numeric features used for prediction
+    # select numeric features used for prediction data
     predictors = pima[['Pregnancies', 'Glucose', 'BloodPressure', 'SkinThickness', 'Insulin', 'BMI', 'DiabetesPedigreeFunction', 'Age']]
 
     # select target feature
     target = pima['Outcome']
 
-    # partition data set by randomly placing 22.5% of data in the test set and the remaining 77.5% in the training set using a random seed of 10
+    # split data set by randomly placing 22.5% in test set and 77.5% in the training set
     predictors_train, predictors_test, target_train, target_test = train_test_split(
-        predictors, target, test_size=0.225, random_state=10
+        predictors, target, test_size=0.225, stratify=target, random_state=10
     )
 
-    # confirm the data set was partitioned correctly: training set rows + test set rows = total rows in original data set?
-    print("\nOriginal Dataset (Records, Attributes):")
-    print(pima.shape)
+    # confirm data was partitioned correctly
+    print("\nOriginal Dataset (Records, Attributes): ", pima.shape)
 
-    print("\nTraining Datasets (Records, Attributes):")
-    print("Predictor Variable:", predictors_train.shape)
-    print("Target Variable", target_train.shape) # only 1 outcome value per record therefore no columns should show in output
+    print("\nTraining Datasets (Records, Attributes)")
+    print("Predictor Variables: ", predictors_train.shape)
+    print("Target Variable: ", target_train.shape) # only 1 outcome value per record therefore no columns should show in output
 
-    print("\nTest Datasets (Records, Attributes):")
-    print("Predictor Variable:", predictors_test.shape)
-    print("Target Variable", target_test.shape) # only 1 outcome value per record therefore no columns should show in output
+    print("\nTest Datasets (Records, Attributes)")
+    print("Predictor Variables: ", predictors_test.shape)
+    print("Target Variable: ", target_test.shape) # only 1 outcome value per record therefore no columns should show in output
 
-    # group together features where a value of zero should be invalid
+
+    #### PRE-PROCESSING ####
+
+    # check how many of the predictor features in the dataset have zero values
+    zero_analysis = pd.DataFrame({'Zero Value Count Before Preprocessing': (predictors == 0).sum()})
+    print(f"\n{zero_analysis.round(2)}")
+
+    # group together features where a value of zero is implausible
     invalid_zero_columns = ['BloodPressure', 'Glucose', 'Insulin', 'SkinThickness', 'BMI', 'Age']
 
     # replace invalid values of zero with a missing value indicator (NaN) in both the training set and test set
@@ -72,37 +98,37 @@ def main():
     # find the median values for the invalid zero columns in the training set
     median_values = predictors_train[invalid_zero_columns].median()
 
-    # use median values from the training set to replace missing values in both sets so the test data does not determine the imputation values when checking the model
+    # use median values from the training set to replace missing values in both sets so test data does not determine imputation values when checking the model
     predictors_train[invalid_zero_columns] = predictors_train[invalid_zero_columns].fillna(median_values)
     predictors_test[invalid_zero_columns] = predictors_test[invalid_zero_columns].fillna(median_values)
 
-    # check value counts for the training set of the target variable before deciding to balance the classes
+    # check value counts for training set of target variable before deciding to balance classes
     print("\nTraining Set Value Counts for Target Variable:")
     print(target_train.value_counts())
 
-    # I am choosing to balance the training data set by resampling a portion of the Class 1 records so that the proportions of Class 1 outcomes is increased and more similar to the proportion of Class 0 outcomes
+    #### PRE-MODELING ####
 
-    # make the minority and majority classes approximately equal in training
+    # make minority and majority classes in training set more similar in proportion
         # rare + x = p(records + x)
-        # rare = the current number of class 1 outcomes
-        # p = the desired proportion for class 1 outcomes = 50%
-        # records = total number of rows in the training set
-        # 204 + x = 0.50(595 + x)
-        # x = 187
-        # resample 187 Class 1 records
+        # rare = current number of class 1 outcomes
+        # p = the desired proportion for class 1 outcomes = 45%
+        # records = total number of rows in training set
+        # 208 + x = 0.45(595 + x)
+        # x = 108.64 = rounded to 109
+        # resample 109 Class 1 records
 
     to_resample = target_train.loc[target_train == 1]
-    target_resample = to_resample.sample(n=187, replace=True, random_state=10) # randomly draw 187 Class 1 records from Outcome column in training set and replace them
+    target_resample = to_resample.sample(n=109, replace=True, random_state=10) # randomly draw class 1 records from Outcome column in training set and replace them
     predictors_resample = predictors_train.loc[target_resample.index]
 
     target_rebal = pd.concat([target_train, target_resample]) # attach target_resample to target_train
     predictors_rebal = pd.concat([predictors_train, predictors_resample]) # attach predictors_resample to predictors_train
 
     # check that the training set now has the desired percentage of Class 1 outcome records
-    print("\nTarget Variable Values After Resampling:")
+    print("\nTarget Variable Value Counts After Resampling:")
     print(target_rebal.value_counts())
 
-    # standardize the predictor features in both the training and test sets
+    # standardize the predictor features in training set and test set
     scaler = StandardScaler()
     scaler.fit(predictors_train)
     predictors_rebal = scaler.transform(predictors_rebal)
@@ -111,75 +137,133 @@ def main():
 
     #### MODELING ####
 
-    # use logistic regression model on the scaled training data
-    pima_model = LogisticRegression(max_iter=1000)
+    # train the baseline model without oversampling
+    predictors_train_scaled = scaler.transform(predictors_train)
+
+    baseline_model = LogisticRegression(max_iter=5000)
+    baseline_model.fit(predictors_train_scaled, target_train)
+
+    baseline_prediction = baseline_model.predict(predictors_test)
+    print("\n\nBaseline Model Prediction:")
+    print(baseline_prediction)
+
+    # print classification report for baseline model
+    print("\nBaseline Model Classification Report:")
+    print(classification_report(target_test, baseline_prediction))
+
+    # compute Receiver Operating Characteristic (ROC) Curve for baseline model
+    baseline_probability = baseline_model.predict_proba(predictors_test)[:, 1]
+    fpr, tpr, thresholds = roc_curve(target_test, baseline_probability)
+    base_roc_auc = auc(fpr, tpr) # calculate AUC (area under curve)
+
+    plt.figure()
+    plt.plot(fpr, tpr, color='gray', lw=2, label='ROC curve (area = %0.2f)' % base_roc_auc)
+    plt.plot([0,1], [0,1], color='green', linestyle="--", )
+    plt.xlabel("False Positive Rate")
+    plt.ylabel("True Positive Rate")
+    plt.title("Baseline Model ROC Curve")
+    plt.legend(loc="lower right")
+    plt.show() # display baseline ROC Curve graph
+
+    # train proposed logistic regression model with scaled data
+    pima_model = LogisticRegression(max_iter=5000)
     pima_model.fit(predictors_rebal, target_rebal)
 
     # use trained model to make predictions on unseen test data
     target_prediction = pima_model.predict(predictors_test)
-    print("\nTarget Prediction:")
+    print("\n\nProposed Model Prediction:")
     print(target_prediction)
 
 
     #### MODEL EVALUATION ####
 
-    # display confusion matrix
-    cm = confusion_matrix(target_test, target_prediction)
-    print("\nConfusion Matrix:")
-    print(cm)
-
+    # create correlation heatmap
     plt.figure()
-    sns.heatmap (
-        cm,
+    sns.heatmap(
+        predictors_train.corr(),
         annot=True,
-        fmt="d",
-        cmap="coolwarm",
-        xticklabels=["Predicted 0", "Predicted 1"],
-        yticklabels=["Actual 0", "Actual 1"]
+        cmap='spring',
+        fmt='.2f',
+        center=0
     )
-    plt.xlabel("Predicted outcome")
-    plt.ylabel("Actual outcome")
-    plt.title("Confusion Matrix")
+    plt.title("Correlation Heatmap")
     plt.tight_layout()
     plt.show()
 
-    # calculate accuracy score
-    model_accuracy = accuracy_score(target_test, target_prediction)
-    print("\nModel Accuracy Score: ", round(model_accuracy, 2))
+    # compute confusion matrix (breakdown of true/false positives and true/false negatives)
+    pima_cm = confusion_matrix(target_test, target_prediction)
 
-    # calculate balanced accuracy score
-    bal_accuracy = balanced_accuracy_score(target_test, target_prediction, sample_weight=None, adjusted=False)
-    print("\nBalanced Accuracy Score: ", round(bal_accuracy, 2))
+    plt.figure()
+    sns.heatmap ( # create confusion matrix heatmap with whole integer formatting and labels
+        pima_cm,
+        annot=True,
+        fmt="d",
+        cmap="Purples",
+        xticklabels=["negative (0)", "positive (1)"],
+        yticklabels=["negative (0)", "positive (1)"]
+    )
+    plt.xlabel("Predicted")
+    plt.ylabel("Actual")
+    plt.title("Confusion Matrix")
+    plt.tight_layout()
+    plt.show() # display confusion matrix heatmap
 
-    # calculate precision score
-    precision = precision_score(target_test, target_prediction)
-    print("\nPrecision Score: ", round(precision, 2))
+    # compute proposed model ROC Curve (measures ability to distinguish between classes accross all thresholds)
+    target_probability = pima_model.predict_proba(predictors_test)[:, 1]
+    false_pos_rate, true_pos_rate, thresholds = roc_curve(target_test, target_probability)
+    roc_auc = auc(false_pos_rate, true_pos_rate) # calculate AUC (area under curve)
 
-    # calculate sensitivity score
-    sensitivity = recall_score(target_test, target_prediction)
-    print("\nSensitivity Recall Score: ", round(sensitivity, 2))
+    plt.figure()
+    plt.plot(false_pos_rate, true_pos_rate, color='pink', lw=2, label='ROC curve (area = %0.2f)' % roc_auc)
+    plt.plot([0,1], [0,1], color='green', linestyle="--", )
+    plt.xlabel("False Positive Rate")
+    plt.ylabel("True Positive Rate")
+    plt.title("Proposed Model ROC Curve")
+    plt.legend(loc="lower right")
+    plt.show() # display proposed model ROC Curve graph
 
-    # calculate specificity score
-    tn, fp, fn, tp = cm.ravel()
+    # compute precision-recall curve (plots precision against recall at many probability thresholds)
+    target_scores = pima_model.predict_proba(predictors_test)[:, 1]
+    precision, recall, thresholds = precision_recall_curve(target_test, target_scores)
+    pr_auc = auc(recall, precision)
+
+    plt.figure()
+    plt.plot(recall, precision, label=f'Precision-Recall Curve (AUC = {pr_auc:.2f})')
+    plt.xlabel("Recall")
+    plt.ylabel("Precision")
+    plt.title("Precision-Recall Curve")
+    plt.xlim(0,1)
+    plt.ylim(0,1)
+    plt.legend()
+    plt.show() # display precision-recall curve graph
+
+    # print classification report (accuracy, precision, recall, F1 score, support)
+    print("\nProposed Model Classification Report:")
+    print(classification_report(target_test, target_prediction))
+
+    tn, fp, fn, tp = pima_cm.ravel() # return 1-D confusion matrix values from pima_cm
+
+    print("\n\t\tProposed Model Metrics")
+
+    # calculate PPV (proportion of predicted positives that are actually positive)
+    precision = tp / (tp + fp)
+    print("\nPositive Prediction Value: ", round(precision, 2))
+
+    # calculate recall score (proportion of actual positives found)
+    recall = tp / (tp + fn)
+    print("\nSensitivity Score: ", round(recall, 2))
+
+    # calculate specificity score (proportion of actual negatives found)
     specificity = tn / (tn+fp)
     print("\nSpecificity Score: ", round(specificity, 2))
 
-    # calculate F1 score
-    f1 = f1_score(target_test, target_prediction)
-    print("\nF1 Score: ", round(f1, 2))
+    # calculate balanced accuracy score (averages recall across both classes equally)
+    bal_accuracy = balanced_accuracy_score(target_test, target_prediction, sample_weight=None, adjusted=False)
+    print("\nBalanced Accuracy Score: ", round(bal_accuracy, 2))
 
-    # display AUC score and ROC-AUC curve graph
-    target_probability = pima_model.predict_proba(predictors_test)[:, 1]
-    false_pos_rate, true_pos_rate, thresholds = roc_curve(target_test, target_probability)
-    roc_auc = roc_auc_score(target_test, target_probability)
-
-    plt.figure()
-    plt.plot(false_pos_rate, true_pos_rate, label=f"ROC Curve (AUC = {roc_auc:.2f})")
-    plt.plot([0, 1], [0, 1], linestyle="--")
-    plt.xlabel("False Positive Rate")
-    plt.ylabel("True Positive Rate")
-    plt.title("ROC Curve")
-    plt.legend()
-    plt.show()
+    # calculate log loss score (0 = model correctly predicted all outcomes with 100% confidence)
+    model_log_loss = log_loss(target_test, target_probability)
+    print("\nLog Loss Score: ", round(model_log_loss, 3))
+    print("\n")
 
 main()
